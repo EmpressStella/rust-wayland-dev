@@ -176,7 +176,12 @@ impl CmdExecutor for LiveEnv {
         }
         let mut temp_file = NamedTempFile::new()?;
         temp_file.write_all(content.as_bytes())?;
-        let temp_path = temp_file.path();
+        let source = temp_file.path().to_str().ok_or_else(|| {
+            std::io::Error::other("Root helper temporary path is not valid UTF-8")
+        })?;
+        let destination = dest_path.to_str().ok_or_else(|| {
+            std::io::Error::other("Root helper destination path is not valid UTF-8")
+        })?;
         self.run_cmd(
             "sudo",
             &[
@@ -187,8 +192,8 @@ impl CmdExecutor for LiveEnv {
                 "root",
                 "-g",
                 "root",
-                temp_path.to_str().unwrap(),
-                dest_path.to_str().unwrap(),
+                source,
+                destination,
             ],
         )?;
         Ok(true)

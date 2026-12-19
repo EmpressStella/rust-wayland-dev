@@ -214,7 +214,9 @@ impl CmdExecutor for MockEnv {
         content: &str,
         mode: &str,
     ) -> Result<bool, std::io::Error> {
-        let path_str = dest_path.to_str().unwrap();
+        let path_str = dest_path.to_str().ok_or_else(|| {
+            std::io::Error::other("Root helper destination path is not valid UTF-8")
+        })?;
         if let Some(existing_content) = self.mock_files.borrow().get(path_str)
             && existing_content == content
         {
@@ -292,5 +294,23 @@ impl CmdExecutor for MockEnv {
         path.to_str()
             .map(|p| self.symlink_paths.borrow().contains_key(p))
             .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MockEnv;
+    use crate::traits::CmdExecutor;
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt, path::PathBuf};
+
+    #[test]
+    fn root_string_install_rejects_a_non_utf8_destination() {
+        let destination = PathBuf::from(OsString::from_vec(b"/tmp/genoa-\xff".to_vec()));
+
+        assert!(
+            MockEnv::default()
+                .install_string_to_root_file(&destination, "contents", "644")
+                .is_err()
+        );
     }
 }
