@@ -1,13 +1,32 @@
+use crate::CmdExecutor;
 use colored::*;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::Builder as TempDirBuilder;
 
 const NEW_REPO_DIR: &str = "Genoa";
 const LEGACY_REPO_DIR: &str = "rust-wayland-power";
+
+// Match whole GitHub paths so a fork like Genoa-dev-fork or a mirror stays untouched.
+fn migrated_genoa_origin(origin: &str) -> Option<String> {
+    for prefix in [
+        "https://github.com/",
+        "git@github.com:",
+        "ssh://git@github.com/",
+    ] {
+        if let Some(path) = origin.strip_prefix(prefix) {
+            let repo = path.strip_suffix(".git").unwrap_or(path);
+            if matches!(repo, "Mccalabrese/rust-wayland-power" | "Mccalabrese/Genoa") {
+                return Some(format!("{prefix}genoa-linux/Genoa.git"));
+            }
+        }
+    }
+    None
+}
 
 /// Silently transitions existing users from the legacy hardcoded paths
 /// to the new dynamic, config-driven architecture.
@@ -45,14 +64,7 @@ pub fn migrate_legacy_users(home: &Path) {
         {
             if output.status.success() {
                 let current_origin = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                let migrated_origin = current_origin
-                    .replace(
-                        "Mccalabrese/rust-wayland-power.git",
-                        "Mccalabrese/Genoa.git",
-                    )
-                    .replace("Mccalabrese/rust-wayland-power", "Mccalabrese/Genoa");
-
-                if migrated_origin != current_origin {
+                if let Some(migrated_origin) = migrated_genoa_origin(&current_origin) {
                     let _ = Command::new("git")
                         .current_dir(active_repo)
                         .args(["remote", "set-url", "origin", migrated_origin.as_str()])
@@ -521,10 +533,56 @@ pub fn expected_binary_names(app_path: &Path, app_name: &str) -> HashSet<String>
     expected
 }
 
+/// Only compare regular files in trusted system directories.
+pub fn regular_file_matches(
+    sys: &impl CmdExecutor,
+    path: &Path,
+    expected: &str,
+) -> Result<bool, std::io::Error> {
+    if !sys.is_regular_file(path)? {
+        return Ok(false);
+    }
+    let content = match sys.read_file_to_string(path) {
+        Ok(content) => content,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::InvalidData) => {
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(content.trim() == expected.trim())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mock_env::MockEnv;
     use tempfile::tempdir;
+
+    #[test]
+    fn legacy_origin_migration_only_rewrites_official_github_urls() {
+        for prefix in [
+            "https://github.com/",
+            "git@github.com:",
+            "ssh://git@github.com/",
+        ] {
+            for name in ["rust-wayland-power", "Genoa"] {
+                for suffix in ["", ".git"] {
+                    assert_eq!(
+                        migrated_genoa_origin(&format!("{prefix}Mccalabrese/{name}{suffix}")),
+                        Some(format!("{prefix}genoa-linux/Genoa.git"))
+                    );
+                }
+            }
+        }
+        for other in [
+            "git@github.com:Mccalabrese/Genoa-dev-fork.git",
+            "https://github.com/Mccalabrese/rust-wayland-power-fork.git",
+            "https://github.com/genoa-linux/Genoa.git",
+            "https://mirror.example/Mccalabrese/Genoa.git",
+        ] {
+            assert_eq!(migrated_genoa_origin(other), None);
+        }
+    }
 
     #[test]
     fn create_symlink_keeps_existing_destination_in_a_unique_backup() {
@@ -622,5 +680,48 @@ mod tests {
             parse_package_list("base-devel\n# optional\n\n  git  \n"),
             vec!["base-devel", "git"]
         );
+    }
+
+    #[test]
+    fn regular_file_matches_ignores_surrounding_whitespace() {
+        let env = MockEnv::default();
+        let path = Path::new("/etc/modprobe.d/99-nvidia-uvm-blacklist.conf");
+        env.mock_files.borrow_mut().insert(
+            path.display().to_string(),
+            "blacklist nvidia_uvm\n\n".to_string(),
+        );
+
+        assert!(regular_file_matches(&env, path, "blacklist nvidia_uvm\n").unwrap());
+        assert!(!regular_file_matches(&env, Path::new("/missing"), "").unwrap());
+    }
+
+    #[test]
+    fn regular_file_matches_rejects_custom_files_symlinks_and_dirs() {
+        let env = MockEnv::default();
+
+        let custom = Path::new("/etc/modprobe.d/custom.conf");
+        env.mock_files.borrow_mut().insert(
+            custom.display().to_string(),
+            "blacklist nvidia_uvm\noptions nvidia NVreg_Temp=1\n".to_string(),
+        );
+        assert!(!regular_file_matches(&env, custom, "blacklist nvidia_uvm\n").unwrap());
+        assert!(env.path_exists(custom));
+
+        let link = Path::new("/etc/modprobe.d/link.conf");
+        env.mock_files.borrow_mut().insert(
+            link.display().to_string(),
+            "blacklist nvidia_uvm\n".to_string(),
+        );
+        env.symlink_paths.borrow_mut().insert(
+            link.display().to_string(),
+            "/etc/custom-target.conf".to_string(),
+        );
+        assert!(!regular_file_matches(&env, link, "blacklist nvidia_uvm\n").unwrap());
+        assert!(env.is_symlink(link));
+
+        let dir = Path::new("/etc/modprobe.d/dir.conf");
+        env.mock_dirs.borrow_mut().insert(dir.display().to_string());
+        assert!(!regular_file_matches(&env, dir, "blacklist nvidia_uvm\n").unwrap());
+        assert!(env.cmd_log.borrow().is_empty());
     }
 }
