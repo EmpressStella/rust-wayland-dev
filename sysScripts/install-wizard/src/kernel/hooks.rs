@@ -89,8 +89,7 @@ mod tests {
     use crate::mock_env::MockEnv;
 
     fn fixture() -> MockEnv {
-        let mut env = MockEnv::default();
-        env.available_commands.insert(POST.into());
+        let env = MockEnv::default();
         env.command_outputs.borrow_mut().insert(
             ("pacman-conf".into(), vec!["HookDir".into()]),
             "/usr/share/libalpm/hooks/\n/etc/pacman.d/hooks/\n/custom/hooks/\n".into(),
@@ -98,6 +97,7 @@ mod tests {
         let mut files = env.fs.borrow_mut();
         files.insert(SBCTL_HOOK_PATH.into(), stock_hooks()[0].clone());
         files.insert(POST.into(), "post".into());
+        files.nodes.get_mut(Path::new(POST)).unwrap().mode = 0o755;
         files.insert(PACMAN.into(), "pacman".into());
         drop(files);
         env
@@ -154,8 +154,13 @@ mod tests {
             retire_signing_hook(&env).unwrap();
             assert!(env.operations.borrow().is_empty());
         }
-        let mut env = fixture();
-        env.available_commands.clear();
+        let env = fixture();
+        env.fs
+            .borrow_mut()
+            .nodes
+            .get_mut(Path::new(POST))
+            .unwrap()
+            .mode = 0o644;
         retire_signing_hook(&env).unwrap();
         assert!(env.operations.borrow().is_empty());
     }

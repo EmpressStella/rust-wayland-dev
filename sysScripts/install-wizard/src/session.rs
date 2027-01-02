@@ -641,13 +641,28 @@ pub fn configure_dns(
     // 3. Enable the service
     sys.service(ServiceAction::EnableNow, &["dnscrypt-proxy"])?;
 
-    // 4. Clean up old Cloudflared artifacts if they exist. These are expected to be absent on
-    // current installs, so keep the probe quiet instead of presenting it as an error.
-    println!("   🧹 Checking for retired Cloudflared DNS service...");
-    let _ = sys.service(ServiceAction::DisableNow, &["cloudflared-dns"]);
-    sys.remove_root_regular_file(Path::new("/etc/systemd/system/cloudflared-dns.service"))?;
-    sys.service(ServiceAction::Reload, &[])?;
+    if let Err(error) = retire_cloudflared_dns(sys) {
+        eprintln!("   ⚠️  Could not finish legacy Cloudflared DNS cleanup: {error}");
+    }
     Ok(())
+}
+
+const LEGACY_CLOUDFLARED_UNIT: &str = "/etc/systemd/system/cloudflared-dns.service";
+
+fn retire_cloudflared_dns(
+    sys: &(impl SystemProbe + RootFiles + SystemServices),
+) -> std::io::Result<()> {
+    let path = Path::new(LEGACY_CLOUDFLARED_UNIT);
+    // Preserve symlinks (including masks to /dev/null) and empty masked units.
+    // The root worker checks the entry again at removal time.
+    if !sys.is_regular_file(path)?
+        || sys.unit_load_state("cloudflared-dns.service")? == UnitLoadState::Masked
+    {
+        return Ok(());
+    }
+    sys.service(ServiceAction::DisableNow, &["cloudflared-dns"])?;
+    sys.remove_root_regular_file(path)?;
+    sys.service(ServiceAction::Reload, &[])
 }
 
 fn update_dnscrypt_config(content: &str) -> Result<String, std::io::Error> {
@@ -913,6 +928,10 @@ mod tests {
     #[test]
     fn test_configure_dns_execution_order() {
         let env = MockEnv::default();
+        env.fs
+            .borrow_mut()
+            .insert(LEGACY_CLOUDFLARED_UNIT.into(), "[Service]\n".into());
+        env.mock_unit_load_state("cloudflared-dns.service", UnitLoadState::Loaded);
         env.fs.borrow_mut().insert(
             "/etc/dnscrypt-proxy/dnscrypt-proxy.toml".to_string(),
             "\nserver_names = ['quad9-dnscrypt-ip4-filter-pri']\nlisten_addresses = ['127.0.0.1:5353']\n".to_string(),
@@ -925,6 +944,7 @@ mod tests {
                 Op::publish("/etc/dnscrypt-proxy/dnscrypt-proxy.toml", 0o644),
                 Op::service(ServiceAction::EnableNow, &["dnscrypt-proxy"]),
                 Op::service(ServiceAction::DisableNow, &["cloudflared-dns"]),
+                Op::RemoveRootFile(LEGACY_CLOUDFLARED_UNIT.into()),
                 Op::service(ServiceAction::Reload, &[])
             ]
         );
@@ -944,10 +964,63 @@ mod tests {
             [
                 Op::packages(PackageAction::Install, &["dnscrypt-proxy"]),
                 Op::service(ServiceAction::EnableNow, &["dnscrypt-proxy"]),
-                Op::service(ServiceAction::DisableNow, &["cloudflared-dns"]),
-                Op::service(ServiceAction::Reload, &[])
             ]
         );
+    }
+
+    #[test]
+    fn dns_cleanup_preserves_masks_and_managed_links() {
+        for target in [
+            Some("/dev/null"),
+            Some("/opt/local/cloudflared.service"),
+            None,
+        ] {
+            let env = MockEnv::default();
+            env.fs.borrow_mut().insert(
+                "/etc/dnscrypt-proxy/dnscrypt-proxy.toml".into(),
+                String::new(),
+            );
+            if let Some(target) = target {
+                env.fs
+                    .borrow_mut()
+                    .link(LEGACY_CLOUDFLARED_UNIT.into(), target.into());
+            } else {
+                env.fs
+                    .borrow_mut()
+                    .insert(LEGACY_CLOUDFLARED_UNIT.into(), String::new());
+                env.mock_unit_load_state("cloudflared-dns.service", UnitLoadState::Masked);
+            }
+            let path = Path::new(LEGACY_CLOUDFLARED_UNIT);
+            let original = env.fs.borrow().nodes[path].clone();
+            configure_dns(&env).unwrap();
+            assert_eq!(env.fs.borrow().nodes[path], original);
+            assert_eq!(
+                *env.operations.borrow(),
+                [
+                    Op::packages(PackageAction::Install, &["dnscrypt-proxy"]),
+                    Op::publish("/etc/dnscrypt-proxy/dnscrypt-proxy.toml", 0o644),
+                    Op::service(ServiceAction::EnableNow, &["dnscrypt-proxy"]),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn only_legacy_dns_cleanup_is_optional() {
+        let env = MockEnv::default();
+        env.fs.borrow_mut().insert(
+            "/etc/dnscrypt-proxy/dnscrypt-proxy.toml".into(),
+            String::new(),
+        );
+        env.fs
+            .borrow_mut()
+            .insert(LEGACY_CLOUDFLARED_UNIT.into(), "[Service]\n".into());
+        env.mock_unit_load_state("cloudflared-dns.service", UnitLoadState::Loaded);
+        env.fail_next(Op::service(ServiceAction::DisableNow, &["cloudflared-dns"]));
+        configure_dns(&env).unwrap();
+        assert!(env.path_exists(Path::new(LEGACY_CLOUDFLARED_UNIT)));
+        env.fail_next(Op::service(ServiceAction::EnableNow, &["dnscrypt-proxy"]));
+        assert!(configure_dns(&env).is_err());
     }
 
     #[test]
@@ -1930,8 +2003,6 @@ server_names = ['cloudflare']
                 Op::packages(PackageAction::Install, &["dnscrypt-proxy"]),
                 Op::publish("/etc/dnscrypt-proxy/dnscrypt-proxy.toml", 0o644),
                 Op::service(ServiceAction::EnableNow, &["dnscrypt-proxy"]),
-                Op::service(ServiceAction::DisableNow, &["cloudflared-dns"]),
-                Op::service(ServiceAction::Reload, &[])
             ]
         );
     }

@@ -324,7 +324,22 @@ impl SystemProbe for MockEnv {
     }
 
     fn command_exists(&self, cmd: &str) -> bool {
-        self.available_commands.contains(cmd)
+        let path = Path::new(cmd);
+        if !path.is_absolute() {
+            return self.available_commands.contains(cmd);
+        }
+        let fs = self.fs.borrow();
+        let Ok(resolved) = fs.resolve_link(path) else {
+            return false;
+        };
+        // Like access(X_OK), require execute permission on the file and
+        // search permission on each parent for the simulated desktop user.
+        fs.nodes.get(&resolved).is_some_and(Node::file)
+            && resolved.ancestors().all(|p| {
+                fs.nodes
+                    .get(p)
+                    .is_some_and(|node| node.permissions() & 1 != 0)
+            })
     }
     fn get_env_var(&self, key: &str) -> Option<String> {
         self.env_vars.get(key).cloned()

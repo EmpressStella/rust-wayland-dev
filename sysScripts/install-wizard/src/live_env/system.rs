@@ -2,10 +2,51 @@ use super::{LiveEnv, command};
 use crate::traits::*;
 use genoa_package_manager::{LEGACY_NVIDIA_AUR_PACKAGES, ensure_pinned_yay, install_aur_packages};
 use std::{
-    io::Seek,
-    io::{Error, ErrorKind, Result},
-    process::Stdio,
+    fs::File,
+    io::{Error, ErrorKind, Result, Seek},
+    process::{Output, Stdio},
+    time::Duration,
 };
+
+// curl cannot discard partial bytes when retrying a redirected stdout stream.
+// Only a successful attempt's anonymous file may reach the root worker.
+fn download_clepsydre(
+    mut transfer: impl FnMut(File) -> Result<Output>,
+    retry_delay: Duration,
+) -> Result<File> {
+    let mut retries = 3;
+    loop {
+        let mut archive = tempfile::tempfile()?;
+        let result = transfer(archive.try_clone()?)?;
+        if result.status.success() {
+            archive.rewind()?;
+            return Ok(archive);
+        }
+
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        let retryable = match result.status.code() {
+            // DNS, connection, HTTP/2, partial transfer, timeout and network I/O errors.
+            Some(5..=7 | 16 | 18 | 28 | 52 | 55 | 56 | 92) => true,
+            // --fail reports HTTP errors as exit 22. Retry transient responses only.
+            Some(22) => matches!(
+                diagnostic.lines().next(),
+                Some("408" | "429" | "500" | "502" | "503" | "504" | "522" | "524")
+            ),
+            _ => false,
+        };
+        if !retryable || retries == 0 {
+            return Err(Error::other(format!(
+                "Clepsydre download failed ({}): {}",
+                result.status,
+                diagnostic.trim()
+            )));
+        }
+        drop(archive);
+        retries -= 1;
+        std::thread::sleep(retry_delay);
+    }
+}
+
 impl PackageManager for LiveEnv {
     fn is_package_installed(&self, package: &str) -> Result<bool> {
         command::pacman("-Q", package)
@@ -40,28 +81,29 @@ impl PackageManager for LiveEnv {
         ]))
     }
     fn install_pinned_clepsydre(&self) -> Result<()> {
-        // Keep the download unprivileged and anonymous, including across sudo.
-        let mut archive = tempfile::tempfile()?;
-        command::run(
-            command::system("curl")
-                .args([
-                    "-q",
-                    "--fail",
-                    "--location",
-                    "--retry",
-                    "3",
-                    "--retry-delay",
-                    "2",
-                    "--proto",
-                    "=https",
-                    "--tlsv1.2",
-                    "--max-filesize",
-                    &super::package::MAX_SIZE.to_string(),
-                    crate::update::CLEPSYDRE_PACKAGE_URL,
-                ])
-                .stdout(archive.try_clone()?),
+        let archive = download_clepsydre(
+            |file| {
+                command::system("curl")
+                    .args([
+                        "-q",
+                        "--fail",
+                        "--location",
+                        "--silent",
+                        // Keep the HTTP status and diagnostics out of the archive.
+                        "--write-out",
+                        "%{stderr}%{response_code}\n%{errormsg}",
+                        "--proto",
+                        "=https",
+                        "--tlsv1.2",
+                        "--max-filesize",
+                        &super::package::MAX_SIZE.to_string(),
+                        crate::update::CLEPSYDRE_PACKAGE_URL,
+                    ])
+                    .stdout(file)
+                    .output()
+            },
+            Duration::from_secs(2),
         )?;
-        archive.rewind()?;
         super::root::transact(
             &[
                 crate::root_protocol::VERSION.into(),
@@ -141,6 +183,63 @@ impl SystemServices for LiveEnv {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    fn curl_result(code: i32, diagnostic: &str) -> Output {
+        Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: Vec::new(),
+            stderr: diagnostic.as_bytes().into(),
+        }
+    }
+
+    #[test]
+    fn clepsydre_retries_discard_partial_downloads_and_rewind_the_successful_file() {
+        let mut attempts = 0;
+        let mut archive = download_clepsydre(
+            |mut file| {
+                attempts += 1;
+                assert_eq!(file.metadata()?.len(), 0);
+                if attempts == 1 {
+                    file.write_all(b"partial")?;
+                    return Ok(curl_result(28, "200\nTimeout"));
+                }
+                file.write_all(b"complete")?;
+                Ok(curl_result(0, "200\n"))
+            },
+            Duration::ZERO,
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        archive.read_to_end(&mut bytes).unwrap();
+        assert_eq!(attempts, 2);
+        assert_eq!(bytes, b"complete");
+    }
+
+    #[test]
+    fn clepsydre_bounds_retries_and_stops_on_permanent_errors() {
+        for (code, diagnostic, expected) in [
+            (18, "200\nPartial transfer", 4),
+            (22, "503\nUnavailable", 4),
+            (22, "404\nNot found", 1),
+            (60, "000\nCertificate error", 1),
+            (63, "200\nFile too large", 1),
+        ] {
+            let mut attempts = 0;
+            let error = download_clepsydre(
+                |_| {
+                    attempts += 1;
+                    Ok(curl_result(code, diagnostic))
+                },
+                Duration::ZERO,
+            )
+            .unwrap_err();
+            assert_eq!(attempts, expected);
+            assert!(error.to_string().contains(diagnostic));
+        }
+    }
 
     #[test]
     fn only_recognized_load_states_are_accepted() {

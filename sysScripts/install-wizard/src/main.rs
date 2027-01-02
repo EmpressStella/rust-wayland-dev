@@ -243,6 +243,21 @@ fn install_genoa_lock(
     sys.install_file_to_root(&helper_source, Path::new(GENOA_LOCK_PAM_HELPER_PATH), "755")?;
     sys.create_root_dir_all(Path::new("/etc/pam.d"))?;
     sys.install_string_to_root_file(Path::new(GENOA_LOCK_PAM_PATH), GENOA_LOCK_PAM_POLICY, "644")?;
+
+    // The root worker can publish into a directory the desktop user cannot
+    // traverse. Check access as that user before migrating shortcuts or retiring GTKLock.
+    for path in [
+        GENOA_LOCK_PATH,
+        GENOA_IDLE_SUSPEND_PATH,
+        GENOA_LOCK_PAM_HELPER_PATH,
+    ] {
+        if !sys.command_exists(path) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("The desktop user cannot execute {path}"),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -1198,28 +1213,55 @@ mod tests {
         assert!(contents.contains("org.freedesktop.policykit.exec.argv1\">toggle"));
     }
 
+    fn built_locker(repo: &Path) -> MockEnv {
+        let env = MockEnv::default();
+        for source in [
+            GENOA_LOCK_SOURCE,
+            GENOA_IDLE_SUSPEND_SOURCE,
+            GENOA_LOCK_PAM_HELPER_SOURCE,
+        ] {
+            env.fs.borrow_mut().insert(
+                repo.join(source).display().to_string(),
+                format!("compiled {source}"),
+            );
+        }
+        env
+    }
+
+    #[test]
+    fn inaccessible_locker_blocks_gtklock_retirement_without_changing_permissions() {
+        let repo = Path::new("/repo");
+        for (dir, binary) in [
+            ("/usr/local/bin", GENOA_LOCK_PATH),
+            ("/usr/local/lib/genoa", GENOA_LOCK_PAM_HELPER_PATH),
+            ("/usr/local/lib", GENOA_LOCK_PAM_HELPER_PATH),
+        ] {
+            let mut env = built_locker(repo);
+            env.installed_packages.insert("gtklock".into());
+            let dir = Path::new(dir);
+            env.fs.borrow_mut().dir(dir.display().to_string());
+            env.fs.borrow_mut().nodes.get_mut(dir).unwrap().mode = 0o700;
+
+            let error = install_genoa_lock(&env, repo).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+            assert!(error.to_string().contains(binary));
+            assert_eq!(env.fs.borrow().nodes[dir].mode, 0o700);
+            assert!(
+                !env.operations
+                    .borrow()
+                    .iter()
+                    .any(|op| matches!(op, Op::Packages(PackageAction::Remove, _)))
+            );
+        }
+    }
+
     #[test]
     fn gtklock_is_retired_only_after_genoa_lock_and_its_config_migration() {
-        let mut env = MockEnv::default();
         let repo = Path::new("/repo");
+        let mut env = built_locker(repo);
         let home = Path::new("/home/testuser");
-        let source = repo.join(GENOA_LOCK_SOURCE);
-        let idle_suspend_source = repo.join(GENOA_IDLE_SUSPEND_SOURCE);
-        let helper_source = repo.join(GENOA_LOCK_PAM_HELPER_SOURCE);
         let sway_config = home.join(".config/sway/UserConfigs/UserKeybinds.conf");
         let gtklock_config = home.join(".config/gtklock");
-        env.fs.borrow_mut().insert(
-            source.to_string_lossy().to_string(),
-            "compiled Genoa Lock".to_string(),
-        );
-        env.fs.borrow_mut().insert(
-            idle_suspend_source.to_string_lossy().to_string(),
-            "compiled Genoa idle suspend helper".to_string(),
-        );
-        env.fs.borrow_mut().insert(
-            helper_source.to_string_lossy().to_string(),
-            "compiled Genoa Lock PAM helper".to_string(),
-        );
         env.fs.borrow_mut().insert(
             sway_config.to_string_lossy().to_string(),
             "bindsym Control+Mod1+l exec sh -c 'flock -n /tmp/gtklock.lock gtklock -d'\n"
