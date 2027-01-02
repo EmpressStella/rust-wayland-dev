@@ -23,7 +23,6 @@ fn main() {
         }
         if let Err(error) = ensure_waybar_fragment() {
             eprintln!("genoa-settings: could not render the app drawer: {error}");
-            std::process::exit(1);
         }
         return;
     }
