@@ -134,6 +134,33 @@ fn parse_unit_load_state(unit: &str, output: &str) -> Result<UnitLoadState> {
     }
 }
 
+fn parse_unit_enablement_state(unit: &str, output: &Output) -> Result<UnitEnablementState> {
+    use UnitEnablementState::*;
+    // is-enabled uses exit 1 for both disabled units and query failures.
+    // Require a single matching state before making an enablement decision.
+    match (output.status.code(), output.stdout.trim_ascii()) {
+        (Some(0), b"enabled") => Ok(Enabled),
+        (Some(0), b"enabled-runtime") => Ok(EnabledRuntime),
+        (Some(1), b"disabled") if output.stderr.trim_ascii().is_empty() => Ok(Disabled),
+        (Some(1), b"masked") => Ok(Masked),
+        (Some(1), b"masked-runtime") => Ok(MaskedRuntime),
+        (Some(0), b"static") => Ok(Static),
+        (Some(0), b"indirect") => Ok(Indirect),
+        (Some(1), b"linked") => Ok(Linked),
+        (Some(1), b"linked-runtime") => Ok(LinkedRuntime),
+        (Some(0), b"alias") => Ok(Alias),
+        (Some(0), b"generated") => Ok(Generated),
+        (Some(0), b"transient") => Ok(Transient),
+        (Some(4), b"not-found") => Ok(NotFound),
+        _ => Err(Error::other(format!(
+            "Cannot determine enablement of {unit} ({}): {:?} {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout).trim(),
+            String::from_utf8_lossy(&output.stderr).trim(),
+        ))),
+    }
+}
+
 impl SystemServices for LiveEnv {
     fn authenticate(&self) -> Result<()> {
         command::run(command::system("sudo").arg("-v"))
@@ -151,6 +178,14 @@ impl SystemServices for LiveEnv {
             unit,
         ]))?;
         parse_unit_load_state(unit, &output)
+    }
+    fn unit_enablement_state(&self, unit: &str) -> Result<UnitEnablementState> {
+        validate_unit_name(unit)?;
+        let output = command::system("systemctl")
+            .env("LC_ALL", "C")
+            .args(["is-enabled", "--", unit])
+            .output()?;
+        parse_unit_enablement_state(unit, &output)
     }
     fn service(&self, action: ServiceAction, units: &[&str]) -> Result<()> {
         use ServiceAction::*;
@@ -249,6 +284,51 @@ mod tests {
         assert_eq!(parse("not-found\n").unwrap(), UnitLoadState::NotFound);
         for output in ["", "error", "bad-setting", "loaded\nmasked\n"] {
             assert_eq!(parse(output).unwrap_err().kind(), ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
+    fn enablement_requires_matching_systemctl_status_and_output() {
+        use UnitEnablementState::*;
+        let parse = |code, stdout: &str, stderr: &str| {
+            parse_unit_enablement_state(
+                "nvidia-suspend.service",
+                &Output {
+                    status: ExitStatus::from_raw(code << 8),
+                    stdout: stdout.as_bytes().into(),
+                    stderr: stderr.as_bytes().into(),
+                },
+            )
+        };
+        for (code, state, expected) in [
+            (0, "enabled\n", Enabled),
+            (0, "enabled-runtime\n", EnabledRuntime),
+            (1, "disabled\n", Disabled),
+            (1, "masked\n", Masked),
+            (1, "masked-runtime\n", MaskedRuntime),
+            (0, "static\n", Static),
+            (0, "indirect\n", Indirect),
+            (1, "linked\n", Linked),
+            (1, "linked-runtime\n", LinkedRuntime),
+            (0, "alias\n", Alias),
+            (0, "generated\n", Generated),
+            (0, "transient\n", Transient),
+            (4, "not-found\n", NotFound),
+        ] {
+            assert_eq!(parse(code, state, "").unwrap(), expected);
+        }
+        for (code, output) in [
+            (1, ""),
+            (0, "disabled"),
+            (1, "disabled\nmasked"),
+            (1, "bad"),
+            (4, "disabled"),
+        ] {
+            assert!(parse(code, output, "").is_err());
+        }
+        for output in ["", "disabled\n"] {
+            let error = parse(1, output, "Permission denied").unwrap_err();
+            assert!(error.to_string().contains("Permission denied"));
         }
     }
 }

@@ -78,6 +78,7 @@ pub struct MockEnv {
     pub unreadable_files: HashSet<String>,
     pub installed_packages: HashSet<String>,
     unit_load_states: RefCell<HashMap<String, UnitLoadState>>,
+    pub unit_enablement_states: HashMap<String, Result<UnitEnablementState, ErrorKind>>,
     pub failing_commands: RefCell<HashSet<(String, Vec<String>)>>,
     pub command_outputs: RefCell<std::collections::HashMap<(String, Vec<String>), String>>,
     pub edit_during_rebuild: RefCell<Option<(String, String)>>,
@@ -321,6 +322,14 @@ impl SystemServices for MockEnv {
             .get(unit)
             .copied()
             .ok_or_else(|| Error::other(format!("No mocked load state for {unit}")))
+    }
+    fn unit_enablement_state(&self, unit: &str) -> IoResult<UnitEnablementState> {
+        validate_unit_name(unit)?;
+        self.unit_enablement_states
+            .get(unit)
+            .copied()
+            .ok_or_else(|| Error::other(format!("No mocked enablement state for {unit}")))?
+            .map_err(Error::from)
     }
     fn service(&self, action: ServiceAction, units: &[&str]) -> std::io::Result<()> {
         validate_service(action, units)?;

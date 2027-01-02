@@ -20,6 +20,24 @@ pub enum UnitLoadState {
     NotFound,
 }
 
+/// Unit file enablement is independent of whether systemd loaded the unit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnitEnablementState {
+    Enabled,
+    EnabledRuntime,
+    Disabled,
+    Masked,
+    MaskedRuntime,
+    Static,
+    Indirect,
+    Linked,
+    LinkedRuntime,
+    Alias,
+    Generated,
+    Transient,
+    NotFound,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum PackageAction {
     Install,
@@ -205,9 +223,7 @@ pub(crate) fn validate_user_command(cmd: &str, args: &[&str]) -> IoResult<()> {
         | "findmnt" => true,
         "systemctl" => matches!(
             args,
-            ["--user", "daemon-reload"]
-                | ["--user", "enable", "--now", "battery-daemon.service"]
-                | ["is-enabled", "--quiet", _]
+            ["--user", "daemon-reload"] | ["--user", "enable", "--now", "battery-daemon.service"]
         ),
         "mkinitcpio" => matches!(args, ["-H", _]),
         _ => {
@@ -305,6 +321,8 @@ pub trait SystemServices {
     fn authenticate(&self) -> IoResult<()>;
     /// Query a single system unit without elevation. A failed query is an error.
     fn unit_load_state(&self, unit: &str) -> IoResult<UnitLoadState>;
+    /// Only an explicit disabled response permits enabling a packaged hook.
+    fn unit_enablement_state(&self, unit: &str) -> IoResult<UnitEnablementState>;
     fn service(&self, action: ServiceAction, units: &[&str]) -> IoResult<()>;
     fn set_login_shell_to_zsh(&self) -> IoResult<()>;
     fn reboot(&self) -> IoResult<()>;

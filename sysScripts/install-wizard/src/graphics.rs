@@ -568,11 +568,9 @@ fn nvidia_kernel_cmdline(content: &str) -> Option<String> {
     })
 }
 
-/// Enables NVIDIA's system-sleep hooks when the installed NVIDIA userspace
-/// package provides them and they are not already enabled. This does not start
-/// the hooks during an ordinary install or refresh.
+/// Enable only explicitly disabled packaged hooks. Never start them here.
 fn enable_nvidia_sleep_services(
-    sys: &(impl SystemProbe + UserCommands + SystemServices),
+    sys: &(impl SystemProbe + SystemServices),
 ) -> Result<(), std::io::Error> {
     const UNIT_DIRECTORY: &str = "/usr/lib/systemd/system";
     const UNITS: &[&str] = &[
@@ -581,20 +579,19 @@ fn enable_nvidia_sleep_services(
         "nvidia-resume.service",
     ];
 
-    let available_units: Vec<&str> = UNITS
-        .iter()
-        .copied()
-        .filter(|unit| sys.path_exists(&Path::new(UNIT_DIRECTORY).join(unit)))
-        .filter(|unit| {
-            sys.command_output("systemctl", &["is-enabled", "--quiet", unit])
-                .is_err()
-        })
-        .collect();
-    if available_units.is_empty() {
-        return Ok(());
+    // Finish all probes before requesting any privileged change.
+    let mut disabled = Vec::new();
+    for &unit in UNITS {
+        if sys.path_exists(&Path::new(UNIT_DIRECTORY).join(unit))
+            && sys.unit_enablement_state(unit)? == UnitEnablementState::Disabled
+        {
+            disabled.push(unit);
+        }
     }
-
-    sys.service(ServiceAction::Enable, &available_units)
+    if !disabled.is_empty() {
+        sys.service(ServiceAction::Enable, &disabled)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1231,29 +1228,24 @@ mod tests {
         );
     }
 
+    fn packaged_hook(
+        env: &mut MockEnv,
+        unit: &str,
+        state: Result<UnitEnablementState, std::io::ErrorKind>,
+    ) {
+        env.fs
+            .borrow_mut()
+            .insert(format!("/usr/lib/systemd/system/{unit}"), String::new());
+        env.unit_enablement_states.insert(unit.into(), state);
+    }
+
     #[test]
     fn test_enable_nvidia_sleep_services_only_enables_needed_packaged_units() {
-        let env = MockEnv::default();
-        env.fs.borrow_mut().insert(
-            "/usr/lib/systemd/system/nvidia-suspend.service".to_string(),
-            String::new(),
-        );
-        env.fs.borrow_mut().insert(
-            "/usr/lib/systemd/system/nvidia-resume.service".to_string(),
-            String::new(),
-        );
-        env.command_outputs.borrow_mut().insert(
-            (
-                "systemctl".to_string(),
-                vec![
-                    "is-enabled".to_string(),
-                    "--quiet".to_string(),
-                    "nvidia-suspend.service".to_string(),
-                ],
-            ),
-            String::new(),
-        );
-
+        use UnitEnablementState::*;
+        let mut env = MockEnv::default();
+        packaged_hook(&mut env, "nvidia-suspend.service", Ok(Enabled));
+        packaged_hook(&mut env, "nvidia-resume.service", Ok(Disabled));
+        // No hibernate unit was installed. Querying it would fail in MockEnv.
         enable_nvidia_sleep_services(&env).unwrap();
         assert_eq!(
             *env.operations.borrow(),
@@ -1262,6 +1254,47 @@ mod tests {
                 &["nvidia-resume.service"]
             )]
         );
+    }
+
+    #[test]
+    fn nvidia_sleep_hooks_respect_masks_and_non_disabled_states() {
+        use UnitEnablementState::*;
+        for state in [
+            Enabled,
+            EnabledRuntime,
+            Masked,
+            MaskedRuntime,
+            Static,
+            Indirect,
+            Linked,
+            LinkedRuntime,
+            Alias,
+            Generated,
+            Transient,
+            NotFound,
+        ] {
+            let mut env = MockEnv::default();
+            packaged_hook(&mut env, "nvidia-suspend.service", Ok(state));
+            enable_nvidia_sleep_services(&env).unwrap();
+            assert!(env.operations.borrow().is_empty(), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn failed_nvidia_probe_prevents_even_previously_collected_enables() {
+        use std::io::ErrorKind::PermissionDenied;
+        let mut env = MockEnv::default();
+        packaged_hook(
+            &mut env,
+            "nvidia-suspend.service",
+            Ok(UnitEnablementState::Disabled),
+        );
+        packaged_hook(&mut env, "nvidia-resume.service", Err(PermissionDenied));
+        assert_eq!(
+            enable_nvidia_sleep_services(&env).unwrap_err().kind(),
+            PermissionDenied
+        );
+        assert!(env.operations.borrow().is_empty());
     }
 
     #[test]
