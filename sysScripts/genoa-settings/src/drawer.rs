@@ -410,12 +410,9 @@ fn waybar_fragment_path() -> Result<PathBuf, String> {
 }
 
 fn genoa_directory() -> Result<PathBuf, String> {
-    match env::var_os("XDG_CONFIG_HOME") {
-        Some(path) if !path.is_empty() => Ok(PathBuf::from(path).join("genoa")),
-        _ => get_user_by_uid(get_current_uid())
-            .map(|user| user.home_dir().join(".config/genoa"))
-            .ok_or_else(|| "could not determine the current user's home directory".to_string()),
-    }
+    get_user_by_uid(get_current_uid())
+        .map(|user| user.home_dir().join(".config/genoa"))
+        .ok_or_else(|| "could not determine current user's home directory".to_string())
 }
 
 fn desktop_application_directories() -> Vec<PathBuf> {
