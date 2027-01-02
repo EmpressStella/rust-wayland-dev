@@ -32,6 +32,7 @@ mod root_protocol;
 mod session;
 mod traits;
 mod update;
+mod upower;
 mod user;
 
 use crate::graphics::{
@@ -803,11 +804,17 @@ fn main() {
         eprintln!("   ❌ Failed to configure TLP power management: {e}");
     }
 
+    // Existing installs also need the complete percentage policy. Keep this
+    // independent of installing or enabling the user's notification service.
+    if let Err(e) = upower::configure_upower(&live_sys) {
+        eprintln!("   ❌ Failed to apply the UPower battery policy: {e}");
+    }
+
     let update_only_mode = has_existing_install && !refresh_mode;
     if update_only_mode {
         println!(
             "\n{}",
-            "ℹ️  Existing install detected. Limiting this run to pkglist + sysScripts sync."
+            "ℹ️  Existing install detected. Syncing packages and checking hardware settings."
                 .yellow()
                 .bold()
         );
@@ -987,13 +994,11 @@ fn configure_detected_nvidia(
     Ok(true)
 }
 
-/// Install the user battery warning service and configure UPower shutdown.
+/// Install the user battery warning service.
 fn setup_battery_daemon(
     home: &Path,
-    sys: &(impl SystemProbe + UserConfig + UserCommands + RootFiles + SystemServices),
+    sys: &(impl SystemProbe + UserConfig + UserCommands),
 ) -> Result<(), std::io::Error> {
-    configure_upower(sys)?;
-
     let systemd_user_dir = home.join(".config/systemd/user");
     let service_dest = systemd_user_dir.join("battery-daemon.service");
     println!("   🔋 Setting up Battery Safety Daemon...");
@@ -1019,64 +1024,6 @@ fn setup_battery_daemon(
     Ok(())
 }
 
-fn configure_upower(
-    sys: &(impl SystemProbe + RootFiles + SystemServices),
-) -> Result<(), std::io::Error> {
-    println!("🔋 Enforcing UPower Critical Shutdown at 5%...");
-
-    let upower_conf = Path::new("/etc/UPower/UPower.conf");
-    let file_content = sys.read_file_to_string(upower_conf)?;
-    let mut needs_update = false;
-    let mut lines: Vec<String> = file_content.lines().map(str::to_owned).collect();
-
-    for (key, desired) in [
-        ("CriticalPowerAction", "CriticalPowerAction=PowerOff"),
-        ("PercentageAction", "PercentageAction=5.0"),
-    ] {
-        let matches_key = |line: &str| {
-            line.split_once('=')
-                .is_some_and(|(name, _)| name.trim() == key)
-        };
-        // Prefer an active assignment even if a commented default comes first.
-        let mut found = false;
-        lines.retain_mut(|line| {
-            if !matches_key(line) {
-                return true;
-            }
-            if found {
-                needs_update = true;
-                return false;
-            }
-            found = true;
-            if line.trim() != desired {
-                *line = desired.to_owned();
-                needs_update = true;
-            }
-            true
-        });
-        if !found {
-            needs_update = true;
-            if let Some(default) = lines
-                .iter_mut()
-                .find(|line| line.trim_start().strip_prefix('#').is_some_and(matches_key))
-            {
-                *default = desired.to_owned();
-            } else {
-                lines.push(desired.to_owned());
-            }
-        }
-    }
-    if !needs_update {
-        return Ok(());
-    }
-
-    sys.install_string_to_root_file(upower_conf, &lines.join("\n"), "644")?;
-
-    // restarting to apply changes
-    sys.service(ServiceAction::Restart, &["upower.service"])?;
-
-    Ok(())
-}
 fn print_logo() {
     println!(
         r#"
@@ -1406,10 +1353,6 @@ mod tests {
             "/home/.config/systemd/user/battery-daemon.service".to_string(),
             "\nolder content\n".to_string(),
         );
-        env.fs.borrow_mut().insert(
-            "/etc/UPower/UPower.conf".to_string(),
-            "\nPercentageAction=5.0\nCriticalPowerAction=PowerOff\n".to_string(),
-        );
         let result = setup_battery_daemon(std::path::Path::new("/home"), &env);
         let log = env.user_commands();
         assert!(result.is_ok());
@@ -1427,10 +1370,6 @@ mod tests {
         env.fs.borrow_mut().insert(
             "/home/.config/systemd/user/battery-daemon.service".to_string(),
             include_str!("../../battery-daemon/battery-daemon.service").to_string(),
-        );
-        env.fs.borrow_mut().insert(
-            "/etc/UPower/UPower.conf".to_string(),
-            "\nPercentageAction=5.0\nCriticalPowerAction=PowerOff\n".to_string(),
         );
         let result = setup_battery_daemon(std::path::Path::new("/home"), &env);
         let log = env.user_commands();
@@ -1458,95 +1397,6 @@ mod tests {
                     "battery-daemon.service".to_string()
                 ]
             )
-        );
-    }
-
-    #[test]
-    fn test_configure_upower() {
-        let env = MockEnv::default();
-        env.fs.borrow_mut().insert(
-            "/etc/UPower/UPower.conf".to_string(),
-            "\n#PercentageAction=2.0\nCriticalPowerAction=Hibernate\n".to_string(),
-        );
-        configure_upower(&env).unwrap();
-        assert_eq!(
-            env.fs.borrow()["/etc/UPower/UPower.conf"],
-            "\nPercentageAction=5.0\nCriticalPowerAction=PowerOff"
-        );
-        assert_eq!(
-            *env.operations.borrow(),
-            [
-                Op::publish("/etc/UPower/UPower.conf", 0o644),
-                Op::service(ServiceAction::Restart, &["upower.service"]),
-            ]
-        );
-    }
-
-    #[test]
-    fn upower_matches_complete_keys_and_values() {
-        let env = MockEnv::default();
-        let path = "/etc/UPower/UPower.conf";
-        env.fs.borrow_mut().insert(
-            path.into(),
-            "PercentageAction=5.05\nCriticalPowerAction=PowerOffLater\nPercentageActionOther=7\n# PercentageAction = 10".into(),
-        );
-        configure_upower(&env).unwrap();
-        assert_eq!(
-            env.fs.borrow()[path],
-            "PercentageAction=5.0\nCriticalPowerAction=PowerOff\nPercentageActionOther=7\n# PercentageAction = 10"
-        );
-        env.operations.borrow_mut().clear();
-        configure_upower(&env).unwrap();
-        assert!(env.operations.borrow().is_empty());
-    }
-
-    #[test]
-    fn upower_preserves_defaults_and_removes_duplicate_active_settings() {
-        let env = MockEnv::default();
-        let path = "/etc/UPower/UPower.conf";
-        env.fs.borrow_mut().insert(
-            path.into(),
-            "# PercentageAction=2\nPercentageAction=5.0\nPercentageAction = 3\n#CriticalPowerAction=Hibernate\nCriticalPowerAction=PowerOff\nCriticalPowerAction=PowerOff".into(),
-        );
-        configure_upower(&env).unwrap();
-        assert_eq!(
-            env.fs.borrow()[path],
-            "# PercentageAction=2\nPercentageAction=5.0\n#CriticalPowerAction=Hibernate\nCriticalPowerAction=PowerOff"
-        );
-        env.operations.borrow_mut().clear();
-        configure_upower(&env).unwrap();
-        assert!(env.operations.borrow().is_empty());
-    }
-
-    #[test]
-    fn upower_activates_only_one_default_and_appends_missing_keys() {
-        let env = MockEnv::default();
-        let path = "/etc/UPower/UPower.conf";
-        env.fs.borrow_mut().insert(
-            path.into(),
-            "# CriticalPowerAction = Hibernate\n#CriticalPowerAction=HybridSleep".into(),
-        );
-        configure_upower(&env).unwrap();
-        assert_eq!(
-            env.fs.borrow()[path],
-            "CriticalPowerAction=PowerOff\n#CriticalPowerAction=HybridSleep\nPercentageAction=5.0"
-        );
-    }
-
-    #[test]
-    fn test_configure_upower_without_update() {
-        let env = MockEnv::default();
-        env.fs.borrow_mut().insert(
-            "/etc/UPower/UPower.conf".to_string(),
-            "\nPercentageAction=5.0\nCriticalPowerAction=PowerOff\n".to_string(),
-        );
-        let result = configure_upower(&env);
-        let log = env.operations.borrow();
-        assert!(result.is_ok());
-        assert_eq!(
-            log.len(),
-            0,
-            "Expected no commands to be run when UPower config is already correct"
         );
     }
 }

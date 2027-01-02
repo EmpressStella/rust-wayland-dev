@@ -76,6 +76,7 @@ impl Action {
                         | "/usr/share/polkit-1/actions/io.github.genoa.cloudflare-toggle.policy"
                         | "/etc/pam.d/genoa-lock"
                         | "/etc/UPower/UPower.conf"
+                        | crate::upower::GENOA_OVERRIDE
                         | "/etc/nsswitch.conf"
                         | "/etc/dnscrypt-proxy/dnscrypt-proxy.toml"
                         | "/etc/systemd/logind.conf"

@@ -321,7 +321,7 @@ Perform the remaining fresh-install setup:
   ```
 - Create `~/Pictures/Wallpapers` if it does not exist.
 - Run Tmux Plugin Manager's `install_plugins` script if available. If Genoa's Neovim config was linked, run `nvim --headless '+Lazy! sync' +qa`, install Rust Analyzer and Clippy with rustup, then run `nvim --headless '+TSInstall css latex norg scss svelte typst vue' +qa`.
-- Create or update the battery user service at `~/.config/systemd/user/battery-daemon.service`, using `sysScripts/battery-daemon/battery-daemon.service`; reload the user systemd manager and enable/start `battery-daemon.service`. Set `PercentageAction=5.0` and `CriticalPowerAction=PowerOff` in `/etc/UPower/UPower.conf`, then restart `upower.service`.
+- Install and enable Genoa's battery service for the 15% and 10% notifications.
 
   ```bash
   mkdir -p "$HOME/.config/systemd/user"
@@ -329,6 +329,18 @@ Perform the remaining fresh-install setup:
   systemctl --user daemon-reload
   systemctl --user enable --now battery-daemon.service
   ```
+
+  UPower handles shutdown at 5%. In the `[UPower]` section of `/etc/UPower/UPower.conf`, keep one active assignment for each of these settings. The three percentages must be strictly descending or UPower will use its defaults.
+
+  ```ini
+  UsePercentageForPolicy=true
+  PercentageLow=15.0
+  PercentageCritical=10.0
+  PercentageAction=5.0
+  CriticalPowerAction=PowerOff
+  ```
+
+  Check numbered `.conf` files in `/etc/UPower/UPower.conf.d/` for conflicting settings. Later files take precedence. If you changed the policy, run `sudo systemctl restart upower.service`.
 
 The wizard writes its central config with private permissions. If `~/.config/waybar-finance/config.json` already exists, it removes the retired `api_key` field and repairs private file permissions while keeping the rest of the user's configuration. It also creates private Genoa state directories, leaves existing personal configs alone where noted, and only copies wallpaper or Waybar template files that are missing.
 
