@@ -1,0 +1,17 @@
+Genoa applications and system tooling
+=====================================
+
+The Rust applications, libraries, system helpers, service units, integration
+scripts and policies in this directory are licensed under the GNU General
+Public License, version 3 only (GPL-3.0-only).
+
+The following user-facing configuration templates are licensed under MIT,
+including when Genoa Settings renders them into a user's configuration.
+
+    genoa-settings/data/niri-managed.kdl
+    genoa-settings/data/sway-managed.conf
+
+See ../LICENSE for the repository licensing policy and ../LICENSES/ for
+the full license texts. Retain the original notice in ../LICENSES/MIT.txt
+for code incorporated from earlier MIT releases. Third-party material
+retains its own license.
