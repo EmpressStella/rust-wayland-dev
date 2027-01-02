@@ -77,6 +77,7 @@ pub struct MockEnv {
     pub available_commands: HashSet<String>,
     pub unreadable_files: HashSet<String>,
     pub installed_packages: HashSet<String>,
+    unit_load_states: RefCell<HashMap<String, UnitLoadState>>,
     pub failing_commands: RefCell<HashSet<(String, Vec<String>)>>,
     pub command_outputs: RefCell<std::collections::HashMap<(String, Vec<String>), String>>,
     pub edit_during_rebuild: RefCell<Option<(String, String)>>,
@@ -151,6 +152,11 @@ impl MockEnv {
 
     pub fn mock_boot(&self, query: BootQuery, value: &str) {
         self.boot_outputs.borrow_mut().insert(query, value.into());
+    }
+    pub fn mock_unit_load_state(&self, unit: &str, state: UnitLoadState) {
+        self.unit_load_states
+            .borrow_mut()
+            .insert(unit.into(), state);
     }
     pub fn discover(&self, probe: Discovery, value: &str) {
         self.discovery
@@ -307,6 +313,14 @@ impl SystemServices for MockEnv {
     }
     fn reboot(&self) -> std::io::Result<()> {
         self.record(Operation::Reboot)
+    }
+    fn unit_load_state(&self, unit: &str) -> IoResult<UnitLoadState> {
+        validate_unit_name(unit)?;
+        self.unit_load_states
+            .borrow()
+            .get(unit)
+            .copied()
+            .ok_or_else(|| Error::other(format!("No mocked load state for {unit}")))
     }
     fn service(&self, action: ServiceAction, units: &[&str]) -> std::io::Result<()> {
         validate_service(action, units)?;

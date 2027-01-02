@@ -12,6 +12,14 @@ pub enum ServiceAction {
     Restart,
     Reload,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnitLoadState {
+    Loaded,
+    Masked,
+    NotFound,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum PackageAction {
     Install,
@@ -200,7 +208,6 @@ pub(crate) fn validate_user_command(cmd: &str, args: &[&str]) -> IoResult<()> {
             ["--user", "daemon-reload"]
                 | ["--user", "enable", "--now", "battery-daemon.service"]
                 | ["is-enabled", "--quiet", _]
-                | ["show", "--property=LoadState", "--value", "tlp.service"]
         ),
         "mkinitcpio" => matches!(args, ["-H", _]),
         _ => {
@@ -243,15 +250,17 @@ pub(crate) fn validate_packages(names: &[&str]) -> IoResult<()> {
     }
     Ok(())
 }
-pub(crate) fn validate_service(action: ServiceAction, units: &[&str]) -> IoResult<()> {
-    if (action == ServiceAction::Reload) != units.is_empty()
-        || units
-            .iter()
-            .any(|s| s.is_empty() || s.starts_with('-') || s.contains(['/', '\0']))
-    {
+pub(crate) fn validate_unit_name(unit: &str) -> IoResult<()> {
+    if unit.is_empty() || unit.starts_with('-') || unit.contains(['/', '\0', '*', '?', '[', ']']) {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     Ok(())
+}
+pub(crate) fn validate_service(action: ServiceAction, units: &[&str]) -> IoResult<()> {
+    if (action == ServiceAction::Reload) != units.is_empty() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    units.iter().try_for_each(|unit| validate_unit_name(unit))
 }
 pub trait PackageManager {
     fn packages(&self, action: PackageAction, names: &[&str]) -> IoResult<()>;
@@ -294,20 +303,11 @@ pub trait RootFiles {
 
 pub trait SystemServices {
     fn authenticate(&self) -> IoResult<()>;
+    /// Query a single system unit without elevation. A failed query is an error.
+    fn unit_load_state(&self, unit: &str) -> IoResult<UnitLoadState>;
     fn service(&self, action: ServiceAction, units: &[&str]) -> IoResult<()>;
     fn set_login_shell_to_zsh(&self) -> IoResult<()>;
     fn reboot(&self) -> IoResult<()>;
-}
-
-/// Capabilities needed to check, configure and activate TLP.
-pub trait TlpEnvironment:
-    SystemProbe + PackageManager + UserCommands + RootFiles + SystemServices
-{
-}
-
-impl<T> TlpEnvironment for T where
-    T: SystemProbe + PackageManager + UserCommands + RootFiles + SystemServices
-{
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

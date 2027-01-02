@@ -755,27 +755,26 @@ fn configure_logind(sys: &(impl SystemProbe + RootFiles)) -> Result<(), std::io:
     Ok(())
 }
 
-const TLP_LOAD_STATE: &[&str] = &["show", "--property=LoadState", "--value", "tlp.service"];
-
 /// Leave the previous config intact until the replacement is ready.
-pub fn configure_tlp(sys: &impl TlpEnvironment, repo_root: &Path) -> Result<(), std::io::Error> {
+pub fn configure_tlp(
+    sys: &(impl SystemProbe + PackageManager + RootFiles + SystemServices),
+    repo_root: &Path,
+) -> Result<(), std::io::Error> {
     if !sys.is_package_installed("tlp")? {
         println!("   Skipping TLP because the package is not installed.");
         return Ok(());
     }
     // A disabled unit can be enabled. Respect masks and leave any pending
     // activation untouched until the unit is available again.
-    let state = sys.command_output("systemctl", TLP_LOAD_STATE)?;
-    match state.trim() {
-        "loaded" => {}
-        "masked" | "not-found" => {
-            println!("   Skipping TLP because tlp.service is {}.", state.trim());
+    match sys.unit_load_state("tlp.service")? {
+        UnitLoadState::Loaded => {}
+        UnitLoadState::Masked => {
+            println!("   Skipping TLP because tlp.service is masked.");
             return Ok(());
         }
-        other => {
-            return Err(std::io::Error::other(format!(
-                "Unexpected tlp.service load state: {other}"
-            )));
+        UnitLoadState::NotFound => {
+            println!("   Skipping TLP because tlp.service was not found.");
+            return Ok(());
         }
     }
     let content = sys.read_file_to_string(&repo_root.join("tlp.conf"))?;
@@ -2028,16 +2027,20 @@ server_names = ['cloudflare']
         )));
     }
 
-    fn tlp_env(state: &str) -> MockEnv {
+    fn tlp_env(state: UnitLoadState) -> MockEnv {
         let mut env = MockEnv::default();
         env.installed_packages.insert("tlp".into());
-        env.mock_output("systemctl", TLP_LOAD_STATE, state);
+        env.mock_unit_load_state("tlp.service", state);
         env
     }
 
     #[test]
     fn tlp_skips_absent_package_and_unavailable_units_before_staging() {
-        for env in [MockEnv::default(), tlp_env("masked"), tlp_env("not-found")] {
+        for env in [
+            MockEnv::default(),
+            tlp_env(UnitLoadState::Masked),
+            tlp_env(UnitLoadState::NotFound),
+        ] {
             env.fs
                 .borrow_mut()
                 .insert("/etc/tlp.conf".into(), "custom".into());
@@ -2050,9 +2053,12 @@ server_names = ['cloudflare']
 
     #[test]
     fn tlp_probe_errors_are_reported_before_staging() {
-        let mut failed = MockEnv::default();
-        failed.failed_package_queries.insert("tlp".into());
-        for env in [failed, tlp_env("error")] {
+        let mut failed_package = MockEnv::default();
+        failed_package.failed_package_queries.insert("tlp".into());
+        let mut failed_unit = MockEnv::default();
+        failed_unit.installed_packages.insert("tlp".into());
+        // An unconfigured unit query fails instead of simulating a missing unit.
+        for env in [failed_package, failed_unit] {
             env.fs
                 .borrow_mut()
                 .insert("/repo-root/tlp.conf".into(), "new".into());
@@ -2063,7 +2069,7 @@ server_names = ['cloudflare']
 
     #[test]
     fn test_configure_tlp() {
-        let env = tlp_env("loaded");
+        let env = tlp_env(UnitLoadState::Loaded);
         env.fs
             .borrow_mut()
             .insert("/repo-root/tlp.conf".to_string(), "new config".to_string());
@@ -2085,7 +2091,7 @@ server_names = ['cloudflare']
 
     #[test]
     fn tlp_failures_preserve_legacy_link_and_target() {
-        let env = tlp_env("loaded");
+        let env = tlp_env(UnitLoadState::Loaded);
         let run = || configure_tlp(&env, Path::new("/repo-root"));
         let path = Path::new("/etc/tlp.conf");
         env.fs
@@ -2111,7 +2117,7 @@ server_names = ['cloudflare']
     #[test]
     fn tlp_retries_failed_activation_without_rewriting_the_config() {
         for action in [ServiceAction::Enable, ServiceAction::Restart] {
-            let env = tlp_env("loaded");
+            let env = tlp_env(UnitLoadState::Loaded);
             let run = || configure_tlp(&env, Path::new("/repo-root"));
             env.fs
                 .borrow_mut()
@@ -2120,11 +2126,11 @@ server_names = ['cloudflare']
             assert!(run().is_err());
             assert!(env.fs.borrow().get(TLP_PENDING).is_some());
             env.operations.borrow_mut().clear();
-            env.mock_output("systemctl", TLP_LOAD_STATE, "masked");
+            env.mock_unit_load_state("tlp.service", UnitLoadState::Masked);
             run().unwrap();
             assert!(env.operations.borrow().is_empty());
             assert!(env.fs.borrow().get(TLP_PENDING).is_some());
-            env.mock_output("systemctl", TLP_LOAD_STATE, "loaded");
+            env.mock_unit_load_state("tlp.service", UnitLoadState::Loaded);
             run().unwrap();
             assert_eq!(
                 *env.operations.borrow(),

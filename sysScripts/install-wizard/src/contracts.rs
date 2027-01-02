@@ -190,6 +190,8 @@ fn no_user_command_entry_point_accepts_privileged_programs() {
     rejected_commands(&LiveEnv);
     assert!(env.operations.borrow().is_empty());
     assert!(validate_user_command("systemctl", &["enable", "example"]).is_err());
+    let load_state = ["show", "--property=LoadState", "--value", "tlp.service"];
+    assert!(validate_user_command("systemctl", &load_state).is_err());
     assert!(validate_user_command("mkinitcpio", &["-P"]).is_err());
     assert!(validate_user_command("rustup", &["run", "stable", "sudo"]).is_err());
     assert!(validate_user_command("systemctl", &["--user", "daemon-reload"]).is_ok());
@@ -203,6 +205,12 @@ fn invalid_transactions(sys: &(impl PackageManager + SystemServices)) {
     assert!(sys.service(ServiceAction::Reload, &["unexpected"]).is_err());
     assert!(sys.service(ServiceAction::Enable, &["--help"]).is_err());
     assert!(sys.service(ServiceAction::Disable, &[]).is_err());
+    for invalid in ["", "--help", "/tmp/unit", "tlp\0.service", "*.service"] {
+        assert_eq!(
+            sys.unit_load_state(invalid).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
 }
 #[test]
 fn invalid_transaction_contract() {
