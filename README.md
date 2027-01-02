@@ -10,7 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/genoa-linux/Genoa/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License"></a>
+  <a href="#licensing"><img src="https://img.shields.io/badge/Dotfiles-MIT-green.svg" alt="Dotfiles and templates — MIT"></a>
+  <a href="#licensing"><img src="https://img.shields.io/badge/Tooling-GPLv3-blue.svg" alt="Tooling — GPLv3 only"></a>
   <a href="https://archlinux.org/"><img src="https://img.shields.io/badge/Arch%20Linux-1793D1?logo=arch-linux&logoColor=white" alt="Arch Linux"></a>
   <a href="https://wayland.freedesktop.org/"><img src="https://img.shields.io/badge/Wayland-34BE5B?logo=wayland&logoColor=white" alt="Wayland"></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-000000?logo=rust&logoColor=white" alt="Rust"></a>
@@ -301,6 +302,28 @@ the exact boundary.
 Safe Rust helps prevent memory errors in Genoa’s locker, settings and updater.
 These tools also depend on native libraries, foreign function calls and system
 utilities. We review those boundaries alongside the Rust code.
+
+## Licensing
+
+You can copy, customize and share Genoa's dotfiles and configuration templates
+under the [MIT license](LICENSES/MIT.txt). Keep the copyright and permission
+notice with copies or substantial portions you share.
+
+| Component | License |
+| --- | --- |
+| `.config/` — Genoa's original dotfiles | MIT |
+| `.zshrc`, `.tmux.conf`, `.profile` | MIT |
+| User-facing configuration templates | MIT |
+| Rust applications and system tooling | GPLv3 |
+| Genoa Lock and PAM helper | GPLv3 |
+| Install wizard and updater | GPLv3 |
+| Package management tooling | GPLv3 |
+| Installation and system management scripts | GPLv3 |
+
+Genoa uses [GPL version 3 only](LICENSES/GPL-3.0-only.txt) (`GPL-3.0-only`).
+The [license by path](LICENSE) identifies the MIT templates in Genoa Settings.
+The [Neovim configuration](.config/nvim/LICENSE) and [TLP configuration](tlp.conf)
+carry their own licenses.
 
 ## Support the project
 

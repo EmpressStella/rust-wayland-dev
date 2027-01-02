@@ -8,6 +8,18 @@ Start with the part you want to change.
 - [Repository map](https://genoa-linux.github.io/Genoa/contributing/architecture/) — follow a button, service or command back to the crate that implements it.
 - [AI-assisted contributions](#ai-assisted-contributions) and [security audits](#security-audits) — how we review and report findings.
 
+## Licensing contributions
+
+Check the [license by path](../LICENSE) before contributing. Changes to
+Genoa's original dotfiles and user-facing configuration templates use MIT.
+Changes to Rust crates, system tooling and installation scripts use
+`GPL-3.0-only`. For example, the Niri and Sway templates in
+`sysScripts/genoa-settings/data/` use MIT, while the Rust code that renders
+them uses GPLv3 only.
+
+Set `license = "GPL-3.0-only"` in each new Rust crate's `[package]` section.
+Keep existing copyright and license notices when importing third-party files.
+
 ## Desktop apps and services
 
 On a working Genoa desktop, you can test one app without running the installer.

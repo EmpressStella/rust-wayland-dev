@@ -1,21 +1,46 @@
-MIT License
+Genoa licensing
+===============
 
-Copyright (c) 2025 Mccalabrese
+Each component has its own license. The paths below are relative to the
+repository root. Existing third-party licenses and file-specific notices
+take precedence.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+MIT
+---
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+- Genoa's original dotfiles and defaults in .config/
+- .zshrc, .tmux.conf and .profile
+- User-facing configuration templates, including the two templates under
+  sysScripts/ listed below
+    sysScripts/genoa-settings/data/niri-managed.kdl
+    sysScripts/genoa-settings/data/sway-managed.conf
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Other original Genoa material outside the GPL scope below, including
+documentation and website content, retains its existing MIT license.
+
+The full MIT license and copyright notice are in LICENSES/MIT.txt.
+Keep that notice with copies or substantial portions of the MIT material.
+
+GNU General Public License, version 3 only (GPL-3.0-only)
+---------------------------------------------------------
+
+- Rust applications and system tooling in sysScripts/, including Genoa Lock
+  and its PAM helper, the install wizard, updater and package manager
+- Service units, system integration scripts and policies in sysScripts/
+- bootstrap.sh, sidebar-toggle and the scripts in scripts/
+
+The user-facing templates listed under MIT retain that license when copied
+or rendered by Genoa's tools.
+
+The full license is in LICENSES/GPL-3.0-only.txt. For code incorporated
+from previous MIT releases, retain the original notice in LICENSES/MIT.txt.
+Earlier releases remain available under the terms under which they shipped.
+
+Third-party material
+--------------------
+
+- .config/nvim/ carries the Apache License 2.0 in .config/nvim/LICENSE.
+- tlp.conf carries its own GPL-2.0-or-later notice. See
+  LICENSES/GPL-2.0-or-later.txt for the version 2 license text.
+
+Third-party dependencies and assets remain subject to their own terms.

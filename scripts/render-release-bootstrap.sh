@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
 # Render the standalone bootstrap.sh asset for one already-created Genoa tag.
 # The resulting file is meant to be attached to that GitHub Release as exactly
 # "bootstrap.sh"; it is intentionally not committed back into the repository.

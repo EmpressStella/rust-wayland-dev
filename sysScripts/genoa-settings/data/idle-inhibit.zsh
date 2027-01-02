@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-only
 if (( $+commands[genoa-idle] )); then
     _genoa_build_with_suspend_protection() {
         command genoa-idle inhibit-suspend building "$@"
