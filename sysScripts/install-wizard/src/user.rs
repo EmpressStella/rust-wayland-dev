@@ -1137,10 +1137,8 @@ pub fn link_dotfiles_and_copy_resources(
     Ok(())
 }
 
-const WAYBAR_DRAWER_INCLUDE: &str = "$HOME/.config/genoa/waybar-drawer.jsonc";
-const WAYBAR_USER_MODULES_INCLUDE: &str = "$HOME/.config/waybar/UserModules";
-const LEGACY_DRAWER_GROUP_LINE: &str = "      \"group/apps\"";
-const GENOA_DRAWER_GROUP_LINE: &str = "      \"group/genoa-apps\"";
+#[path = "../../waybar_drawer.rs"]
+mod waybar_drawer;
 
 /// Surgical rewrite of known Genoa-owned Waybar integration.
 ///
@@ -1174,6 +1172,15 @@ pub fn patch_waybar_known_genoa_commands(sys: &impl CmdExecutor, home: &Path) {
         }
     }
 
+    let fragment = waybar_drawer::fragment_path(home);
+    if !sys.is_regular_file(&fragment).unwrap_or(false)
+        || !sys
+            .read_file_to_string(&fragment)
+            .is_ok_and(|text| waybar_drawer::defines_drawer(&text))
+    {
+        return;
+    }
+
     for config in ["niriConfig.jsonc", "swayConfig.jsonc"] {
         let path = home.join(".config/waybar").join(config);
         let Ok(content) = sys.read_file_to_string(&path) else {
@@ -1191,23 +1198,11 @@ pub fn patch_waybar_known_genoa_commands(sys: &impl CmdExecutor, home: &Path) {
     }
 }
 
-fn add_waybar_drawer_include(content: &str) -> Option<String> {
-    if content.contains(WAYBAR_DRAWER_INCLUDE) {
+fn migrate_waybar_app_drawer(content: &str) -> Option<String> {
+    if !content.lines().any(|line| line == "      \"group/apps\"") {
         return None;
     }
-    let user_modules = format!("\"{WAYBAR_USER_MODULES_INCLUDE}\"");
-    let insertion = format!("\"{WAYBAR_DRAWER_INCLUDE}\",\n      {user_modules}");
-    content
-        .contains(&user_modules)
-        .then(|| content.replacen(&user_modules, &insertion, 1))
-}
-
-fn migrate_waybar_app_drawer(content: &str) -> Option<String> {
-    let mut updated = add_waybar_drawer_include(content).unwrap_or_else(|| content.to_string());
-    if updated.contains(LEGACY_DRAWER_GROUP_LINE) {
-        updated = updated.replacen(LEGACY_DRAWER_GROUP_LINE, GENOA_DRAWER_GROUP_LINE, 1);
-    }
-    (updated != content).then_some(updated)
+    waybar_drawer::enable_drawer(content)
 }
 
 fn update_waybar_lock_command(content: &str) -> Option<String> {
@@ -1939,8 +1934,8 @@ url = https://location.services.mozilla.com/v1/geolocate
 "#;
 
         let updated = migrate_waybar_app_drawer(original).expect("no update");
-        assert!(updated.contains(WAYBAR_DRAWER_INCLUDE));
-        assert!(updated.contains(WAYBAR_USER_MODULES_INCLUDE));
+        assert!(updated.contains("$HOME/.config/genoa/waybar-drawer.jsonc"));
+        assert!(updated.contains("$HOME/.config/waybar/UserModules"));
         assert!(updated.contains("\"group/genoa-apps\""));
         assert!(migrate_waybar_app_drawer(&updated).is_none());
     }
@@ -1948,11 +1943,62 @@ url = https://location.services.mozilla.com/v1/geolocate
     #[test]
     fn app_drawer_migration_leaves_custom_layouts_alone() {
         let custom = r#"{
-  "modules-left": ["group/apps"]
+  "modules-left": [
+      "group/apps"
+  ]
 }
 "#;
 
         assert!(migrate_waybar_app_drawer(custom).is_none());
+    }
+
+    #[test]
+    fn waybar_templates_only_migrate_with_a_working_drawer() {
+        let env = MockEnv::default();
+        let home = Path::new("/home/testuser");
+        let configs = [
+            (
+                "/home/testuser/.config/waybar/niriConfig.jsonc",
+                include_str!("../../../.config/waybar/niriConfig.jsonc.template"),
+            ),
+            (
+                "/home/testuser/.config/waybar/swayConfig.jsonc",
+                include_str!("../../../.config/waybar/swayConfig.jsonc.template"),
+            ),
+        ];
+        for (path, source) in configs {
+            env.mock_files
+                .borrow_mut()
+                .insert(format!("{path}.template"), source.to_string());
+        }
+        setup_waybar_configs(&env, home);
+
+        let fragment = "/home/testuser/.config/genoa/waybar-drawer.jsonc";
+        for contents in [None, Some("{}"), Some(r#"{"group/apps": {}}"#)] {
+            if let Some(contents) = contents {
+                env.mock_files
+                    .borrow_mut()
+                    .insert(fragment.into(), contents.into());
+            }
+            patch_waybar_known_genoa_commands(&env, home);
+            for (path, source) in configs {
+                assert!(source.contains("\"group/apps\""));
+                assert_eq!(env.mock_files.borrow()[path], source);
+            }
+        }
+        env.mock_files.borrow_mut().insert(
+            fragment.into(),
+            r#"{"group/genoa-apps": {"modules":[]}}"#.into(),
+        );
+        patch_waybar_known_genoa_commands(&env, home);
+        patch_waybar_known_genoa_commands(&env, home);
+        let files = env.mock_files.borrow();
+        for (path, _) in configs {
+            let migrated = &files[path];
+            assert!(migrated.contains("\"group/genoa-apps\""));
+            assert_eq!(migrated.matches("waybar-drawer.jsonc").count(), 1);
+            assert!(!migrated.contains("\"group/apps\""));
+        }
     }
 
     #[test]

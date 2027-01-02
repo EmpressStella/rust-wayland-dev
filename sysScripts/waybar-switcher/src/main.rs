@@ -15,8 +15,8 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
-const DRAWER_FRAGMENT_INCLUDE: &str = "$HOME/.config/genoa/waybar-drawer.jsonc";
-const USER_MODULES_INCLUDE: &str = "$HOME/.config/waybar/UserModules";
+#[path = "../../waybar_drawer.rs"]
+mod waybar_drawer;
 
 /// Expands the tilde (`~`) in file paths to the user's home directory.
 /// Rust's standard library `Path` does not handle shell expansions automatically.
@@ -89,18 +89,11 @@ fn get_compositor() -> Option<String> {
     None
 }
 
-fn render_active_config(source: &str) -> String {
-    let drawer_include = format!("\"{DRAWER_FRAGMENT_INCLUDE}\"");
-    let user_modules_include = format!("\"{USER_MODULES_INCLUDE}\"");
-    let mut rendered = source.to_string();
-    if !rendered.contains(&drawer_include) {
-        let replacement = format!("{drawer_include},\n      {user_modules_include}");
-        rendered = rendered.replacen(&user_modules_include, &replacement, 1);
+fn render_active_config(source: &str, drawer_available: bool) -> String {
+    if drawer_available && let Some(updated) = waybar_drawer::enable_drawer(source) {
+        return updated;
     }
-    if rendered.contains(&drawer_include) {
-        rendered = rendered.replacen("\"group/apps\"", "\"group/genoa-apps\"", 1);
-    }
-    rendered
+    source.to_owned()
 }
 
 fn main() -> Result<()> {
@@ -134,8 +127,16 @@ fn main() -> Result<()> {
     // added only to the temporary active copy Waybar reads.
     let source = fs::read_to_string(&source_path)
         .with_context(|| format!("Failed to read {:?}", source_path))?;
-    fs::write(&target_path, render_active_config(&source))
-        .with_context(|| format!("Failed to write {:?}", target_path))?;
+    let drawer_available = dirs::home_dir().is_some_and(|home| {
+        let path = waybar_drawer::fragment_path(&home);
+        fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
+            && fs::read_to_string(path).is_ok_and(|text| waybar_drawer::defines_drawer(&text))
+    });
+    fs::write(
+        &target_path,
+        render_active_config(&source, drawer_available),
+    )
+    .with_context(|| format!("Failed to write {:?}", target_path))?;
 
     // 5. Restart Waybar Process
     println!("Restarting Waybar...");
@@ -157,7 +158,9 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DRAWER_FRAGMENT_INCLUDE, USER_MODULES_INCLUDE, render_active_config};
+    use super::render_active_config;
+    const DRAWER_FRAGMENT_INCLUDE: &str = "$HOME/.config/genoa/waybar-drawer.jsonc";
+    const USER_MODULES_INCLUDE: &str = "$HOME/.config/waybar/UserModules";
 
     #[test]
     fn active_config_adds_the_drawer_before_user_modules() {
@@ -165,15 +168,46 @@ mod tests {
             "{{\n  \"include\": [\n      \"$HOME/.config/waybar/ModulesGroups\",\n      \"{USER_MODULES_INCLUDE}\"\n  ],\n  \"modules-left\": [\"group/apps\"]\n}}"
         );
 
-        let rendered = render_active_config(&source);
+        assert_eq!(render_active_config(&source, false), source);
+        let rendered = render_active_config(&source, true);
         assert!(rendered.contains(DRAWER_FRAGMENT_INCLUDE));
         assert!(rendered.contains("\"group/genoa-apps\""));
         assert_eq!(rendered.matches(DRAWER_FRAGMENT_INCLUDE).count(), 1);
+        assert!(rendered.find(DRAWER_FRAGMENT_INCLUDE) < rendered.find(USER_MODULES_INCLUDE));
+        assert_eq!(render_active_config(&rendered, true), rendered);
+    }
+
+    #[test]
+    fn preinstalled_include_still_requires_the_fragment() {
+        let source = r#"{
+            "include": ["$HOME/.config/genoa/waybar-drawer.jsonc"],
+            "modules-left": ["group/apps"]
+        }"#;
+        assert_eq!(render_active_config(source, false), source);
+        assert_eq!(
+            render_active_config(source, true),
+            source.replace("group/apps", "group/genoa-apps")
+        );
+    }
+
+    #[test]
+    fn commented_paths_do_not_enable_the_drawer() {
+        let source = r#"{
+            "include": [
+                // "$HOME/.config/genoa/waybar-drawer.jsonc",
+                // "$HOME/.config/waybar/UserModules",
+                "personal.jsonc"
+            ],
+            "modules-left": [
+      "group/apps"
+            ]
+        }"#;
+        assert_eq!(render_active_config(source, true), source);
     }
 
     #[test]
     fn active_config_leaves_an_unrelated_layout_alone() {
         let source = "{\n  \"modules-left\": [\"group/apps\"]\n}";
-        assert_eq!(render_active_config(source), source);
+        assert_eq!(render_active_config(source, true), source);
     }
 }
